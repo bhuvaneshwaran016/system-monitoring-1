@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+ultralytics
+opencv-python
+numpy
+websockets
+aiohttp
+mss
+python-multipart
+pywin32
+pygetwindow
+psutil

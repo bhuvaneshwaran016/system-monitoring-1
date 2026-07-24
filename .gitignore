@@ -1,0 +1,160 @@
+# ============================================================
+#  Python
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+eggs/
+parts/
+var/
+sdist/
+develop-eggs/
+.installed.cfg
+lib/
+lib64/
+*.pyo
+*.pyd
+
+# ============================================================
+#  Virtual Environments
+# ============================================================
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+.python-version
+
+# ============================================================
+#  uv / pip / setuptools
+# ============================================================
+uv.lock
+pip-log.txt
+pip-delete-this-directory.txt
+.eggs/
+
+# ============================================================
+#  AI / ML model weights (large binary files)
+# ============================================================
+*.pt
+*.pth
+*.onnx
+*.tflite
+*.h5
+*.pb
+*.weights
+runs/          # YOLO training runs
+
+# ============================================================
+#  Environment / Secrets
+# ============================================================
+.env
+.env.*
+*.env
+!.env.example
+secrets.json
+config.local.*
+
+# ============================================================
+#  IDE & Editors
+# ============================================================
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ============================================================
+#  OS generated
+# ============================================================
+desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# ============================================================
+#  Logs & Databases
+# ============================================================
+*.log
+*.sqlite3
+*.db
+logs/
+log/
+
+# ============================================================
+#  Testing & Coverage
+# ============================================================
+.pytest_cache/
+.tox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.cover
+.hypothesis/
+nosetests.xml
+test-results/
+
+# ============================================================
+#  Type-checking
+# ============================================================
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pytype/
+
+# ============================================================
+#  Node / Frontend (JSX files reference React)
+# ============================================================
+node_modules/
+.npm/
+*.lock
+!package-lock.json
+dist/
+.next/
+out/
+.nuxt/
+
+# ============================================================
+#  Build / Distribution artifacts
+# ============================================================
+*.tar.gz
+*.zip
+*.whl
+
+# ============================================================
+#  Jupyter Notebooks checkpoints
+# ============================================================
+.ipynb_checkpoints/
+
+# ============================================================
+#  OpenCV / MediaPipe temp files
+# ============================================================
+*.avi
+*.mp4
+*.mov
+*.mkv
+
+# ============================================================
+#  Project-specific
+# ============================================================
+# Uploaded / captured frames
+frames/
+captures/
+snapshots/
+
+# Local test scripts (already in repo root, keep them committed
+# unless you prefer to exclude:)
+# test_connection.py
+# test_proctoring_setup.py
