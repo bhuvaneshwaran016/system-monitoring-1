@@ -1,12 +1,28 @@
-fastapi
-uvicorn
-ultralytics
-opencv-python
-numpy
-websockets
-aiohttp
-mss
-python-multipart
-pywin32
-pygetwindow
-psutil
+# ══════════════════════════════════════════════════════════════
+#  ClassGuardian AI — Python Dependencies
+#  Install with:  pip install -r requirements.txt
+# ══════════════════════════════════════════════════════════════
+
+# ── Web Framework (Backend) ───────────────────────────────────
+fastapi>=0.100.0
+uvicorn[standard]>=0.23.0
+python-multipart>=0.0.9        # multipart file uploads (webcam frames)
+jinja2>=3.1.0                  # HTML dashboard templating
+
+# ── AI / Computer Vision ─────────────────────────────────────
+ultralytics>=8.0.0             # YOLOv8 object detection
+opencv-python>=4.7.0           # webcam + screen frame processing
+numpy>=1.24.0                  # array operations
+
+# ── Student Agent — WebSocket & Screen Capture ───────────────
+websockets>=12.0               # async WebSocket client (agent → backend)
+aiohttp>=3.9.0                 # async HTTP (webcam frame POST)
+mss>=9.0.0                     # cross-platform screen capture
+
+# ── System Monitoring (Windows) ──────────────────────────────
+psutil>=5.9.0                  # process name lookup
+pywin32>=305; sys_platform == "win32"       # win32gui / win32process (active window)
+pygetwindow>=0.0.9; sys_platform == "win32" # fallback active-window detection
+
+# ── Excel Report Export ───────────────────────────────────────
+openpyxl>=3.1.0                # .xlsx workbook generation (/export/excel endpoint)

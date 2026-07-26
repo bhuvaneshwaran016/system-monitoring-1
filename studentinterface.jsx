@@ -85,10 +85,12 @@ export default function StudentExamInterface() {
   const [exitConfirmed, setExitConfirmed] = useState(false);
   const [wsStatus, setWsStatus] = useState("Disconnected");
   const [wsMessages, setWsMessages] = useState([]);
+  const [tabSwitchCount, setTabSwitchCount] = useState(0);
 
   const wsRef = useRef(null);
   const examRootRef = useRef(null);
   const warningTimerRef = useRef(null);
+  const tabSwitchCountRef = useRef(0);  // keep a ref so the visibilitychange closure reads latest value
 
   // 1. Validate session on mount
   useEffect(() => {
@@ -119,18 +121,13 @@ export default function StudentExamInterface() {
   useEffect(() => {
     if (stage !== "pre-checks") return;
 
-    const socketUrl = `ws://localhost:8000/ws/class/${sessionId}/`;
+    // WebSocket URL matches the backend route: /ws/{session_id}/{student_id}
+    const socketUrl = `ws://localhost:8000/ws/${sessionId}/${studentId || "unknown"}`;
     const ws = new WebSocket(socketUrl);
     wsRef.current = ws;
 
     ws.onopen = () => {
       setWsStatus("Connected");
-      const connectPayload = {
-        type: "agent_connected",
-        student: studentName || "Student1",
-        student_id: studentId || "unknown",
-      };
-      ws.send(JSON.stringify(connectPayload));
       setWsMessages((prev) => ["Connected to session.", ...prev]);
     };
 
@@ -152,7 +149,7 @@ export default function StudentExamInterface() {
       ws.close();
       wsRef.current = null;
     };
-  }, [sessionId, stage, studentName, studentId]);
+  }, [sessionId, stage, studentId]);
 
   // Pre-exam checks: simulate screen share + internet, request real webcam permission
   useEffect(() => {
@@ -233,7 +230,32 @@ export default function StudentExamInterface() {
     if (stage !== "exam") return;
 
     const onVisibility = () => {
-      if (document.hidden) pushWarning("Warning: Do not switch tabs");
+      if (document.hidden) {
+        // Increment counter
+        tabSwitchCountRef.current += 1;
+        const newCount = tabSwitchCountRef.current;
+        setTabSwitchCount(newCount);
+
+        pushWarning("⚠ Warning: Tab switch detected — reported to proctor");
+
+        // Send ai_alert via WebSocket to the backend
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          const alertPayload = {
+            type: "ai_alert",
+            session_id: sessionId,
+            student_id: studentId,
+            student_name: studentName,
+            event_type: "TAB_SWITCH",
+            app_name: "Browser",
+            window_title: document.title || "Exam Tab",
+            timestamp: new Date().toISOString(),
+            status: "violation",
+            message: `Browser Tab Switch Detected (count: ${newCount})`,
+          };
+          ws.send(JSON.stringify(alertPayload));
+        }
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
 
@@ -251,7 +273,7 @@ export default function StudentExamInterface() {
       clearInterval(faceTimer);
       clearInterval(connTimer);
     };
-  }, [stage, pushWarning]);
+  }, [stage, pushWarning, sessionId, studentId, studentName]);
 
   function formatTime(totalSeconds) {
     const m = Math.floor(totalSeconds / 60)
@@ -449,6 +471,12 @@ export default function StudentExamInterface() {
             <div className="status-row">
               <span>Time left</span>
               <span className="timer">{formatTime(secondsLeft)}</span>
+            </div>
+            <div className="status-row">
+              <span>Tab switches</span>
+              <span className={tabSwitchCount > 0 ? "status-warn" : "status-ok"}>
+                {tabSwitchCount === 0 ? "None" : tabSwitchCount}
+              </span>
             </div>
           </div>
 

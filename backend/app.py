@@ -1,5 +1,5 @@
 from fastapi import FastAPI, WebSocket, UploadFile, File, Request, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response, HTMLResponse
+from fastapi.responses import JSONResponse, Response, HTMLResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 
@@ -8,7 +8,13 @@ from ultralytics import YOLO
 import cv2
 import numpy as np
 import json
+import io
 from datetime import datetime
+import openpyxl
+from openpyxl.styles import (
+    PatternFill, Font, Alignment, Border, Side
+)
+from openpyxl.utils import get_column_letter
 
 
 app = FastAPI(
@@ -41,6 +47,15 @@ faculty_clients: list[WebSocket] = []
 # App-switch violation log — last 100 events across all students
 app_switch_log: list[dict] = []
 
+# Browser tab-switch log — last 100 events across all students
+tab_switch_log: list[dict] = []
+
+# ── Master activity log — every event timestamped, used for Excel export
+activity_log: list[dict] = []
+
+# Summary stats per student (persists after disconnect for the report)
+student_summary: dict[str, dict] = {}
+
 # YOLO model (loaded once)
 model = YOLO("yolov8n.pt")
 
@@ -63,6 +78,7 @@ def make_student_runtime(websocket: WebSocket, session_id: str, student_id: str)
         "ai_status"             : "🟢 Safe",
         "alert_count"           : 0,
         "app_switch_count"      : 0,
+        "tab_switch_count"      : 0,
         "last_alert"            : None,
         # YOLO flags
         "phone_alert_active"    : False,
@@ -88,6 +104,26 @@ def raise_yolo_alert(student: dict, alert_key: str, alert_message: str) -> None:
         student["alert_count"] += 1
         student["last_alert"] = alert_message
         student[alert_key] = True
+
+
+def log_activity(
+    event_type: str,
+    student_id: str,
+    session_id: str,
+    student_name: str = "",
+    detail: str = "",
+    severity: str = "info",        # info | warning | danger
+) -> None:
+    """Append one row to the master activity_log."""
+    activity_log.append({
+        "timestamp"   : datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "session_id"  : session_id,
+        "student_id"  : student_id,
+        "student_name": student_name,
+        "event_type"  : event_type,
+        "detail"      : detail,
+        "severity"    : severity,
+    })
 
 
 async def broadcast_to_faculty(payload: dict) -> None:
@@ -198,6 +234,7 @@ def get_students():
             "ai_status"       : data["ai_status"],
             "alert_count"     : data["alert_count"],
             "app_switch_count": data["app_switch_count"],
+            "tab_switch_count": data["tab_switch_count"],
             "last_alert"      : data["last_alert"],
         }
         for sid, data in students.items()
@@ -350,15 +387,26 @@ async def student_websocket(websocket: WebSocket, session_id: str, student_id: s
         sessions[session_id][student_id] = {"name": student_id}
 
     students[student_id] = make_student_runtime(websocket, session_id, student_id)
+    student_name = students[student_id]["name"]
 
     print(f"[WS] {student_id} connected | session: {session_id}")
 
-    # Notify faculty of connection — DEBUG requirement §9
+    # Log to activity master log
+    log_activity(
+        event_type   = "CONNECTED",
+        student_id   = student_id,
+        session_id   = session_id,
+        student_name = student_name,
+        detail       = f"Student joined session {session_id}",
+        severity     = "info",
+    )
+
+    # Notify faculty of connection
     await broadcast_to_faculty({
         "type"       : "student_connected",
         "session_id" : session_id,
         "student_id" : student_id,
-        "name"       : students[student_id]["name"],
+        "name"       : student_name,
         "timestamp"  : datetime.now().isoformat(),
     })
 
@@ -391,18 +439,51 @@ async def student_websocket(websocket: WebSocket, session_id: str, student_id: s
 
                 if msg_type == "ai_alert":
                     student = students[student_id]
-                    student["ai_status"]        = "🔴 App Switch"
-                    student["alert_count"]      += 1
-                    student["app_switch_count"] += 1
-                    student["last_alert"]        = payload.get("event_type", "APP_SWITCH")
-                    student["app_switch_active"] = True
+                    event_type = payload.get("event_type", "APP_SWITCH")
+                    sname = student.get("name", student_id)
 
-                    # Keep global log (max 100)
-                    app_switch_log.append(payload)
-                    if len(app_switch_log) > 100:
-                        app_switch_log.pop(0)
+                    if event_type == "TAB_SWITCH":
+                        student["ai_status"]        = "🟡 Tab Switch"
+                        student["alert_count"]      += 1
+                        student["tab_switch_count"] += 1
+                        student["last_alert"]        = "TAB_SWITCH"
+                        student["app_switch_active"] = True
 
-                    # Push to ALL faculty dashboards — routed by student_id
+                        # Keep tab-switch log (max 100)
+                        tab_switch_log.append(payload)
+                        if len(tab_switch_log) > 100:
+                            tab_switch_log.pop(0)
+
+                        log_activity(
+                            event_type   = "TAB_SWITCH",
+                            student_id   = student_id,
+                            session_id   = session_id,
+                            student_name = sname,
+                            detail       = payload.get("message", "Browser tab switched"),
+                            severity     = "warning",
+                        )
+                    else:
+                        student["ai_status"]        = "🔴 App Switch"
+                        student["alert_count"]      += 1
+                        student["app_switch_count"] += 1
+                        student["last_alert"]        = payload.get("event_type", "APP_SWITCH")
+                        student["app_switch_active"] = True
+
+                        # Keep global app-switch log (max 100)
+                        app_switch_log.append(payload)
+                        if len(app_switch_log) > 100:
+                            app_switch_log.pop(0)
+
+                        log_activity(
+                            event_type   = "APP_SWITCH",
+                            student_id   = student_id,
+                            session_id   = session_id,
+                            student_name = sname,
+                            detail       = f"App: {payload.get('app_name','?')} | Window: {payload.get('window_title','?')}",
+                            severity     = "danger",
+                        )
+
+                    # Push to ALL faculty dashboards
                     await broadcast_to_faculty(payload)
 
                 elif msg_type == "student_warning":
@@ -423,7 +504,30 @@ async def student_websocket(websocket: WebSocket, session_id: str, student_id: s
 
     except (WebSocketDisconnect, Exception) as exc:
         print(f"[WS] {student_id} disconnected ({type(exc).__name__})")
-        students.pop(student_id, None)
+        s = students.pop(student_id, None)
+
+        # Persist a summary snapshot for the Excel report
+        if s:
+            student_summary[student_id] = {
+                "session_id"      : s["session_id"],
+                "student_id"      : student_id,
+                "student_name"    : s.get("name", student_id),
+                "alert_count"     : s["alert_count"],
+                "app_switch_count": s["app_switch_count"],
+                "tab_switch_count": s["tab_switch_count"],
+                "last_alert"      : s.get("last_alert") or "None",
+                "disconnected_at" : datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+
+        sname = s.get("name", student_id) if s else student_id
+        log_activity(
+            event_type   = "DISCONNECTED",
+            student_id   = student_id,
+            session_id   = session_id,
+            student_name = sname,
+            detail       = "Student left the session",
+            severity     = "info",
+        )
 
         await broadcast_to_faculty({
             "type"       : "student_disconnected",
@@ -447,3 +551,244 @@ def get_app_switch_log():
 def get_student_app_switch_log(student_id: str):
     """Return app-switch events for a single student."""
     return [e for e in app_switch_log if e.get("student_id") == student_id]
+
+
+# ════════════════════════════════════════════════════════════
+#  TAB-SWITCH LOG API  (browser-side tab visibility events)
+# ════════════════════════════════════════════════════════════
+
+@app.get("/tab_switch_log")
+def get_tab_switch_log():
+    """Return the last 100 browser tab-switch events (all students)."""
+    return tab_switch_log
+
+
+@app.get("/tab_switch_log/{student_id}")
+def get_student_tab_switch_log(student_id: str):
+    """Return browser tab-switch events for a single student."""
+    return [e for e in tab_switch_log if e.get("student_id") == student_id]
+
+
+# ════════════════════════════════════════════════════════════
+#  EXCEL EXPORT  (/export/excel)
+# ════════════════════════════════════════════════════════════
+
+def _apply_header(ws, headers: list[str], fill_hex: str = "1E3352") -> None:
+    """Write a bold, coloured header row."""
+    fill   = PatternFill("solid", fgColor=fill_hex)
+    font   = Font(bold=True, color="FFFFFF", size=11)
+    border = Border(
+        bottom=Side(style="medium", color="3B82F6"),
+    )
+    for col, h in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col, value=h)
+        cell.fill      = fill
+        cell.font      = font
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border    = border
+    ws.row_dimensions[1].height = 28
+
+
+def _auto_width(ws, min_w: int = 12, max_w: int = 55) -> None:
+    """Auto-fit column widths based on content."""
+    for col in ws.columns:
+        length = max(
+            (len(str(cell.value)) if cell.value is not None else 0 for cell in col),
+            default=min_w,
+        )
+        ws.column_dimensions[get_column_letter(col[0].column)].width = min(
+            max(length + 4, min_w), max_w
+        )
+
+
+SEVERITY_FILLS = {
+    "info"   : PatternFill("solid", fgColor="1A2E4A"),
+    "warning": PatternFill("solid", fgColor="3D2E00"),
+    "danger" : PatternFill("solid", fgColor="3D0A0A"),
+}
+SEVERITY_FONTS = {
+    "info"   : Font(color="C0D0E8", size=10),
+    "warning": Font(color="FFD966", size=10),
+    "danger" : Font(color="FF8080", size=10),
+}
+
+
+@app.get("/export/excel")
+def export_excel():
+    """
+    Generate and stream a styled Excel workbook containing:
+      Sheet 1 — Session Info
+      Sheet 2 — Full Activity Log (all events)
+      Sheet 3 — Violations only (TAB_SWITCH + APP_SWITCH)
+      Sheet 4 — Student Summary
+    """
+    wb = openpyxl.Workbook()
+
+    # ── 1. Session Info ──────────────────────────────────────
+    ws_info = wb.active
+    ws_info.title = "Session Info"
+    ws_info.sheet_view.showGridLines = False
+
+    title_font  = Font(bold=True, size=14, color="3B82F6")
+    label_font  = Font(bold=True, size=11, color="C0D0E8")
+    value_font  = Font(size=11, color="E2E8F0")
+    dark_fill   = PatternFill("solid", fgColor="060D1A")
+
+    ws_info.column_dimensions["A"].width = 30
+    ws_info.column_dimensions["B"].width = 45
+
+    meta_rows = [
+        ("ClassGuardian AI — Session Report", ""),
+        ("Generated at",  datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        ("Sessions",      ", ".join(sessions.keys()) or "—"),
+        ("Total Students Tracked", len(student_summary) + len(students)),
+        ("Total Events Logged",    len(activity_log)),
+        ("Total Violations",
+         sum(1 for e in activity_log if e["severity"] in ("warning", "danger"))),
+        ("App Switches",  len(app_switch_log)),
+        ("Tab Switches",  len(tab_switch_log)),
+    ]
+
+    for r, (label, value) in enumerate(meta_rows, 1):
+        ca = ws_info.cell(row=r, column=1, value=label)
+        cb = ws_info.cell(row=r, column=2, value=value)
+        ca.fill = dark_fill
+        cb.fill = dark_fill
+        if r == 1:
+            ca.font = title_font
+            ws_info.merge_cells(start_row=1, start_column=1, end_row=1, end_column=2)
+            ca.alignment = Alignment(horizontal="center")
+        else:
+            ca.font = label_font
+            cb.font = value_font
+        ws_info.row_dimensions[r].height = 22
+
+    # ── 2. Full Activity Log ─────────────────────────────────
+    ws_log = wb.create_sheet("Activity Log")
+    ws_log.sheet_view.showGridLines = False
+
+    log_headers = ["Timestamp", "Session ID", "Student ID", "Student Name",
+                   "Event Type", "Detail", "Severity"]
+    _apply_header(ws_log, log_headers)
+    ws_log.freeze_panes = "A2"
+
+    for r, ev in enumerate(activity_log, 2):
+        sev = ev.get("severity", "info")
+        row_fill = SEVERITY_FILLS.get(sev, SEVERITY_FILLS["info"])
+        row_font = SEVERITY_FONTS.get(sev, SEVERITY_FONTS["info"])
+        vals = [
+            ev.get("timestamp"),
+            ev.get("session_id"),
+            ev.get("student_id"),
+            ev.get("student_name"),
+            ev.get("event_type"),
+            ev.get("detail"),
+            sev.upper(),
+        ]
+        for c, val in enumerate(vals, 1):
+            cell = ws_log.cell(row=r, column=c, value=val)
+            cell.fill = row_fill
+            cell.font = row_font
+            cell.alignment = Alignment(vertical="center", wrap_text=False)
+        ws_log.row_dimensions[r].height = 18
+
+    _auto_width(ws_log)
+
+    # ── 3. Violations only ───────────────────────────────────
+    ws_viol = wb.create_sheet("Violations")
+    ws_viol.sheet_view.showGridLines = False
+
+    viol_headers = ["Timestamp", "Session ID", "Student ID", "Student Name",
+                    "Violation Type", "App / Detail", "Window Title"]
+    _apply_header(ws_viol, viol_headers, fill_hex="7F1D1D")
+    ws_viol.freeze_panes = "A2"
+
+    all_violations = app_switch_log + tab_switch_log
+    all_violations.sort(key=lambda x: x.get("timestamp", ""))
+
+    for r, ev in enumerate(all_violations, 2):
+        etype = ev.get("event_type", "")
+        is_tab = etype == "TAB_SWITCH"
+        row_fill = PatternFill("solid", fgColor="3D2E00" if is_tab else "3D0A0A")
+        row_font = Font(color="FFD966" if is_tab else "FF8080", size=10)
+        vals = [
+            ev.get("timestamp", ev.get("timestamp", "")),
+            ev.get("session_id", ""),
+            ev.get("student_id", ""),
+            ev.get("student_name", ""),
+            etype,
+            ev.get("app_name", ev.get("detail", "—")),
+            ev.get("window_title", "—"),
+        ]
+        for c, val in enumerate(vals, 1):
+            cell = ws_viol.cell(row=r, column=c, value=val)
+            cell.fill = row_fill
+            cell.font = row_font
+            cell.alignment = Alignment(vertical="center")
+        ws_viol.row_dimensions[r].height = 18
+
+    _auto_width(ws_viol)
+
+    # ── 4. Student Summary ───────────────────────────────────
+    ws_sum = wb.create_sheet("Student Summary")
+    ws_sum.sheet_view.showGridLines = False
+
+    sum_headers = ["Student ID", "Student Name", "Session ID",
+                   "Total Alerts", "App Switches", "Tab Switches",
+                   "Last Alert", "Disconnected At", "Risk Level"]
+    _apply_header(ws_sum, sum_headers, fill_hex="0F2040")
+    ws_sum.freeze_panes = "A2"
+
+    # Merge currently-connected students + already-disconnected ones
+    all_students: list[dict] = list(student_summary.values())
+    seen_ids = {s["student_id"] for s in all_students}
+    for sid, data in students.items():
+        if sid not in seen_ids:
+            all_students.append({
+                "session_id"      : data["session_id"],
+                "student_id"      : sid,
+                "student_name"    : data.get("name", sid),
+                "alert_count"     : data["alert_count"],
+                "app_switch_count": data["app_switch_count"],
+                "tab_switch_count": data["tab_switch_count"],
+                "last_alert"      : data.get("last_alert") or "None",
+                "disconnected_at" : "Still connected",
+            })
+
+    for r, s in enumerate(all_students, 2):
+        total = s.get("alert_count", 0)
+        risk  = "🔴 HIGH" if total >= 5 else ("🟡 MEDIUM" if total >= 2 else "🟢 LOW")
+        risk_color = "FF6B6B" if total >= 5 else ("FFD966" if total >= 2 else "6BCB77")
+        row_fill = PatternFill("solid", fgColor="0D1B2E")
+
+        vals = [
+            s.get("student_id"),
+            s.get("student_name"),
+            s.get("session_id"),
+            s.get("alert_count", 0),
+            s.get("app_switch_count", 0),
+            s.get("tab_switch_count", 0),
+            s.get("last_alert", "None"),
+            s.get("disconnected_at", "—"),
+            risk,
+        ]
+        for c, val in enumerate(vals, 1):
+            cell = ws_sum.cell(row=r, column=c, value=val)
+            cell.fill = row_fill
+            cell.font = Font(color="E2E8F0" if c != 9 else risk_color, size=10)
+            cell.alignment = Alignment(vertical="center", horizontal="center" if c in (4,5,6,9) else "left")
+        ws_sum.row_dimensions[r].height = 20
+
+    _auto_width(ws_sum)
+
+    # ── Stream the workbook ──────────────────────────────────
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    filename = f"ClassGuardian_Report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

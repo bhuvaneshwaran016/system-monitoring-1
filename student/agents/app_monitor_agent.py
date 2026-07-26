@@ -240,15 +240,17 @@ def build_student_warning(student_id: str) -> dict:
 
 class MonitorState:
     def __init__(self):
-        self.prev_process   = None
-        self.prev_title     = None
-        self.switch_start   = None   # epoch time when violation started
-        self.violation_sent = False  # de-dupe: send only once per violation
-        self.alert_count    = 0
+        self.prev_process       = None
+        self.prev_title         = None
+        self.switch_start       = None   # epoch time when app violation started
+        self.violation_sent     = False  # de-dupe: send only once per app violation
+        self.tab_switch_sent    = False  # de-dupe tab switch within same browser session
+        self.alert_count        = 0
 
     def reset_violation(self):
-        self.switch_start   = None
-        self.violation_sent = False
+        self.switch_start       = None
+        self.violation_sent     = False
+        self.tab_switch_sent    = False
 
     def record_switch_start(self):
         if self.switch_start is None:
@@ -354,10 +356,27 @@ async def monitor_loop(
         state.prev_title   = title
 
         if allowed:
+            # ── TAB_SWITCH inside browser — fire immediately (no grace period)
+            if event_type == "TAB_SWITCH" and not state.tab_switch_sent:
+                cprint(YELLOW, student_id, "   TAB SWITCH detected inside browser")
+                await send_alert(
+                    websocket, ws_lock, state,
+                    session_id, student_id, student_name,
+                    "TAB_SWITCH", proc, title
+                )
+                state.tab_switch_sent = True
+            elif event_type != "TAB_SWITCH":
+                # Reset tab-switch de-dupe when user is on the same tab again
+                state.tab_switch_sent = False
+
+            # Clear any app-switch grace timer
             if state.switch_start is not None:
                 cprint(GREEN, student_id, "   Returned to allowed app — timer cleared")
-            state.reset_violation()
+            state.switch_start   = None
+            state.violation_sent = False
         else:
+            # ── APP_SWITCH — apply grace period
+            state.tab_switch_sent = False
             state.record_switch_start()
             elapsed = state.seconds_away()
 

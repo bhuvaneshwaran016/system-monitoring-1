@@ -126,10 +126,10 @@
             font-variant-numeric: tabular-nums;
         }
 
-        /* ── Stats row ──────────────────────────────────────── */
+        /* ── Stats row ────────────────────────────────────── */
         .stats {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
+            grid-template-columns: repeat(5, 1fr);
             gap: 20px;
             width: 95%;
             margin: 28px auto 0;
@@ -559,7 +559,7 @@
             font-weight: 300;
         }
 
-        /* ── Footer ─────────────────────────────────────────── */
+        /* ── Footer ────────────────────────────────────── */
         footer {
             text-align: center;
             padding: 24px;
@@ -567,6 +567,94 @@
             font-size: 13px;
             border-top: 1px solid var(--border);
             margin-top: 20px;
+        }
+
+        /* ── Download Report card ─────────────────────────── */
+        #downloadSection {
+            width: 95%;
+            margin: 32px auto 0;
+        }
+
+        .download-card {
+            background: linear-gradient(135deg, var(--surface), #0a1628);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 28px 32px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 24px;
+            flex-wrap: wrap;
+        }
+
+        .download-info h3 {
+            font-size: 18px;
+            font-weight: 700;
+            margin-bottom: 6px;
+        }
+
+        .download-info p {
+            font-size: 13px;
+            color: var(--muted);
+            max-width: 500px;
+            line-height: 1.5;
+        }
+
+        #downloadBtn {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: linear-gradient(135deg, var(--accent), var(--accent2));
+            color: #fff;
+            border: none;
+            border-radius: var(--radius-sm);
+            padding: 14px 28px;
+            font-size: 15px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: opacity .2s, transform .15s;
+            white-space: nowrap;
+            box-shadow: 0 4px 20px rgba(59,130,246,.35);
+        }
+
+        #downloadBtn:hover {
+            opacity: .9;
+            transform: translateY(-2px);
+        }
+
+        #downloadBtn:active {
+            transform: translateY(0);
+        }
+
+        #downloadBtn:disabled {
+            opacity: .5;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .download-stats {
+            display: flex;
+            gap: 20px;
+            flex-wrap: wrap;
+            margin-top: 10px;
+        }
+
+        .dl-stat {
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .dl-stat strong {
+            color: var(--text);
+        }
+
+        #dlConfirm {
+            display: none;
+            color: var(--green);
+            font-size: 13px;
+            font-weight: 600;
+            margin-top: 8px;
+            animation: fadeIn .4s;
         }
     </style>
 
@@ -631,6 +719,14 @@
             </div>
         </div>
 
+        <div class="stat-card">
+            <div class="stat-icon si-yellow">🔄</div>
+            <div class="stat-info">
+                <p>Tab-Switch Violations</p>
+                <h2 id="tabSwitchCount" style="color:var(--yellow)">0</h2>
+            </div>
+        </div>
+
     </div>
 
 
@@ -676,6 +772,33 @@
     </div>
 
 
+    <!-- ═══════════════════════════════ DOWNLOAD REPORT ════════ -->
+    <div id="downloadSection">
+        <div class="download-card">
+            <div class="download-info">
+                <h3>📊 Download Session Report</h3>
+                <p>
+                    Export the full session activity log, all violations (tab switches &amp; app switches),
+                    and per-student summaries as a formatted Excel spreadsheet.
+                </p>
+                <div class="download-stats">
+                    <span class="dl-stat">Events: <strong id="dlEventCount">0</strong></span>
+                    <span class="dl-stat">Violations: <strong id="dlViolCount">0</strong></span>
+                    <span class="dl-stat">Tab Switches: <strong id="dlTabCount">0</strong></span>
+                    <span class="dl-stat">App Switches: <strong id="dlAppCount">0</strong></span>
+                </div>
+                <div id="dlConfirm">✓ Report downloaded successfully!</div>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:10px;">
+                <button id="downloadBtn" onclick="downloadReport()">
+                    <span>&#11123;</span> Download Excel Report
+                </button>
+                <span style="font-size:11px; color:var(--muted);">.xlsx format · 4 sheets</span>
+            </div>
+        </div>
+    </div>
+
+
     <!-- ════════════════════════════════════ FULLSCREEN MODAL ═══ -->
     <div id="fullscreenModal" class="fullscreen-modal">
         <span id="closeFullscreen">×</span>
@@ -696,10 +819,11 @@
         setInterval(updateClock, 1000);
         updateClock();
 
-        // ── State ─────────────────────────────────────────────────
+        // ── State ─────────────────────────────────────────────────────
         const connectedStudents = new Set();
-        let totalAlerts = 0;
+        let totalAlerts    = 0;
         let appSwitchCount = 0;
+        let tabSwitchCount = 0;
 
         // ── Faculty WebSocket (real-time push from server) ────────
         let facultyWS = null;
@@ -753,31 +877,42 @@
 
         // ── ai_alert handler ──────────────────────────────────────
         function handleAiAlert(evt) {
-            const { student_id, student_name, event_type, app_name, window_title, timestamp, message } = evt;
+            const { student_id, student_name, event_type, app_name, window_title, timestamp } = evt;
+            const isTabSwitch = event_type === 'TAB_SWITCH';
 
             // 1. Increment counters
             totalAlerts++;
-            appSwitchCount++;
             document.getElementById('alerts').textContent = totalAlerts;
-            document.getElementById('appSwitchCount').textContent = appSwitchCount;
+
+            if (isTabSwitch) {
+                tabSwitchCount++;
+                document.getElementById('tabSwitchCount').textContent = tabSwitchCount;
+            } else {
+                appSwitchCount++;
+                document.getElementById('appSwitchCount').textContent = appSwitchCount;
+            }
 
             // 2. Show banner
             showViolationBanner(
-                `${event_type === 'TAB_SWITCH' ? '🟡 Tab Switch' : '🔴 App Switch'} — ${student_name || student_id}`,
-                `App: ${app_name}  |  Window: "${window_title}"  |  ${formatTime(timestamp)}`
+                `${isTabSwitch ? '🟡 Tab Switch' : '🔴 App Switch'} — ${student_name || student_id}`,
+                isTabSwitch
+                    ? `Browser tab switched | ${formatTime(timestamp)}`
+                    : `App: ${app_name}  |  Window: "${window_title}"  |  ${formatTime(timestamp)}`
             );
 
-            // 3. Mark student card with orange glow
+            // 3. Mark student card
             markStudentCard(student_id, event_type);
 
             // 4. Add to activity feed
-            const feedClass = event_type === 'TAB_SWITCH' ? 'tab-switch' : 'app-switch';
-            const feedIcon = event_type === 'TAB_SWITCH' ? '🟡' : '🔴';
+            const feedClass = isTabSwitch ? 'tab-switch' : 'app-switch';
+            const feedIcon  = isTabSwitch ? '🟡' : '🔴';
             addActivity(
                 feedClass,
                 feedIcon,
                 `${student_name || student_id} — ${event_type}`,
-                `App: ${app_name} | Window: "${window_title}" | ${formatTime(timestamp)}`
+                isTabSwitch
+                    ? `Browser tab switched | ${formatTime(timestamp)}`
+                    : `App: ${app_name} | Window: "${window_title}" | ${formatTime(timestamp)}`
             );
 
             console.log('[ALERT]', evt);
@@ -838,11 +973,12 @@
                         connectedStudents.add(student.id);
                     }
 
-                    const isAlertCard = student.ai_status !== '🟢 Safe' && !student.ai_status.includes('App Switch');
+                    const isTabSwitch = student.ai_status.includes('Tab Switch');
                     const isAppSwitch = student.ai_status.includes('App Switch');
+                    const isAlertCard = student.ai_status !== '🟢 Safe' && !isAppSwitch && !isTabSwitch;
 
                     grid.innerHTML += `
-            <div class="student-card${isAlertCard ? ' alert-card' : ''}${isAppSwitch ? ' app-switch-card' : ''}"
+            <div class="student-card${isAlertCard ? ' alert-card' : ''}${isAppSwitch ? ' app-switch-card' : ''}${isTabSwitch ? ' app-switch-card' : ''}"
                  data-id="${student.id}" data-name="${student.id}">
 
                 <div class="student-header">
@@ -870,6 +1006,11 @@
                         <span class="label">Alerts</span>
                         <span class="value" style="color:var(--red)">${student.alert_count}</span>
                     </div>
+                    <div class="status-row">
+                        <span class="label">Tab Switches</span>
+                        <span class="value" style="color:var(--yellow)">${student.tab_switch_count || 0}</span>
+                    </div>
+                    ${isTabSwitch ? '<div class="app-badge" style="background:rgba(245,158,11,.18);color:var(--yellow);border-color:rgba(245,158,11,.35)">🟡 Tab Switch Detected</div>' : ''}
                     ${isAppSwitch ? '<div class="app-badge">⚠ App Switch Detected</div>' : ''}
                 </div>
 
@@ -934,8 +1075,70 @@
             try { return new Date(iso).toLocaleTimeString(); } catch { return ''; }
         }
 
+        // ── Download Excel Report ──────────────────────────────────
+        async function downloadReport() {
+            const btn = document.getElementById('downloadBtn');
+            const confirm = document.getElementById('dlConfirm');
+            btn.disabled = true;
+            btn.innerHTML = '<span>⏳</span> Generating…';
+            confirm.style.display = 'none';
+
+            try {
+                const res = await fetch('/export/excel');
+                if (!res.ok) throw new Error('Server error: ' + res.status);
+
+                // Extract filename from Content-Disposition header
+                const cd = res.headers.get('Content-Disposition') || '';
+                const match = cd.match(/filename="([^"]+)"/);
+                const filename = match ? match[1] : 'ClassGuardian_Report.xlsx';
+
+                const blob = await res.blob();
+                const url  = URL.createObjectURL(blob);
+                const a    = document.createElement('a');
+                a.href     = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 2000);
+
+                confirm.style.display = 'block';
+                setTimeout(() => confirm.style.display = 'none', 5000);
+            } catch (err) {
+                alert('Download failed: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<span>&#11123;</span> Download Excel Report';
+            }
+        }
+
+        // ── Update download card stats ─────────────────────────────
+        async function updateDownloadStats() {
+            try {
+                const [actRes, appRes, tabRes] = await Promise.all([
+                    fetch('/app_switch_log'),
+                    fetch('/app_switch_log'),
+                    fetch('/tab_switch_log'),
+                ]);
+                const appLog = await appRes.json();
+                const tabLog = await tabRes.json();
+                const totalViol = appLog.length + tabLog.length;
+
+                document.getElementById('dlViolCount').textContent = totalViol;
+                document.getElementById('dlTabCount').textContent  = tabLog.length;
+                document.getElementById('dlAppCount').textContent  = appLog.length;
+                // Event count approximated from total alerts visible
+                document.getElementById('dlEventCount').textContent =
+                    parseInt(document.getElementById('alerts').textContent || 0, 10)
+                    + parseInt(document.getElementById('totalStudents').textContent || 0, 10) * 2;
+            } catch (_) {}
+        }
+
+        setInterval(updateDownloadStats, 5000);
+        updateDownloadStats();
+
         // ── Boot ──────────────────────────────────────────────────
         connectFacultyWS();
+
 
     </script>
 
