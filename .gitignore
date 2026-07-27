@@ -154,7 +154,8 @@ frames/
 captures/
 snapshots/
 
-# Local test scripts (already in repo root, keep them committed
-# unless you prefer to exclude:)
-# test_connection.py
-# test_proctoring_setup.py
+# Gaze violation snapshots (saved by gaze_violation_agent.py)
+violations/
+
+# MediaPipe face landmarker model (auto-downloaded at runtime, ~30 MB)
+face_landmarker.task

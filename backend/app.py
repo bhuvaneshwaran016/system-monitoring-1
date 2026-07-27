@@ -50,6 +50,9 @@ app_switch_log: list[dict] = []
 # Browser tab-switch log — last 100 events across all students
 tab_switch_log: list[dict] = []
 
+# Gaze violation log — last 200 events across all students
+gaze_violation_log: list[dict] = []
+
 # ── Master activity log — every event timestamped, used for Excel export
 activity_log: list[dict] = []
 
@@ -86,6 +89,9 @@ def make_student_runtime(websocket: WebSocket, session_id: str, student_id: str)
         "no_person_active"      : False,
         # App-switch flag
         "app_switch_active"     : False,
+        # Gaze-violation fields
+        "gaze_violation_count"  : 0,
+        "last_gaze_direction"   : None,
     }
 
 
@@ -227,15 +233,17 @@ def get_students():
     """Return runtime state for all currently-connected students."""
     return [
         {
-            "id"              : sid,
-            "session_id"      : data["session_id"],
-            "name"            : data["name"],
-            "status"          : data["status"],
-            "ai_status"       : data["ai_status"],
-            "alert_count"     : data["alert_count"],
-            "app_switch_count": data["app_switch_count"],
-            "tab_switch_count": data["tab_switch_count"],
-            "last_alert"      : data["last_alert"],
+            "id"                  : sid,
+            "session_id"          : data["session_id"],
+            "name"                : data["name"],
+            "status"              : data["status"],
+            "ai_status"           : data["ai_status"],
+            "alert_count"         : data["alert_count"],
+            "app_switch_count"    : data["app_switch_count"],
+            "tab_switch_count"    : data["tab_switch_count"],
+            "last_alert"          : data["last_alert"],
+            "gaze_violation_count": data.get("gaze_violation_count", 0),
+            "last_gaze_direction" : data.get("last_gaze_direction"),
         }
         for sid, data in students.items()
     ]
@@ -486,6 +494,42 @@ async def student_websocket(websocket: WebSocket, session_id: str, student_id: s
                     # Push to ALL faculty dashboards
                     await broadcast_to_faculty(payload)
 
+                elif msg_type == "gaze_alert":
+                    # ── Gaze Violation ─────────────────────────────
+                    student   = students[student_id]
+                    sname     = student.get("name", student_id)
+                    direction = payload.get("direction", "UNKNOWN")
+
+                    student["alert_count"]          += 1
+                    student["gaze_violation_count"] += 1
+                    student["last_gaze_direction"]   = direction
+                    student["last_alert"]            = f"GAZE: {direction}"
+                    student["ai_status"]             = f"👁 Gaze Violation"
+
+                    # Append to gaze log (capped at 200)
+                    gaze_violation_log.append(payload)
+                    if len(gaze_violation_log) > 200:
+                        gaze_violation_log.pop(0)
+
+                    print(
+                        f"[GAZE] {student_id} | direction={direction} "
+                        f"| snapshot={payload.get('snapshot_path', '—')}"
+                    )
+
+                    log_activity(
+                        event_type   = "GAZE_VIOLATION",
+                        student_id   = student_id,
+                        session_id   = session_id,
+                        student_name = sname,
+                        detail       = (
+                            f"Direction: {direction} | "
+                            f"Snapshot: {payload.get('snapshot_path', '—')}"
+                        ),
+                        severity     = "danger",
+                    )
+
+                    await broadcast_to_faculty(payload)
+
                 elif msg_type == "student_warning":
                     print(f"[WARNING] {student_id}: {payload.get('message')}")
 
@@ -509,14 +553,15 @@ async def student_websocket(websocket: WebSocket, session_id: str, student_id: s
         # Persist a summary snapshot for the Excel report
         if s:
             student_summary[student_id] = {
-                "session_id"      : s["session_id"],
-                "student_id"      : student_id,
-                "student_name"    : s.get("name", student_id),
-                "alert_count"     : s["alert_count"],
-                "app_switch_count": s["app_switch_count"],
-                "tab_switch_count": s["tab_switch_count"],
-                "last_alert"      : s.get("last_alert") or "None",
-                "disconnected_at" : datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "session_id"          : s["session_id"],
+                "student_id"          : student_id,
+                "student_name"        : s.get("name", student_id),
+                "alert_count"         : s["alert_count"],
+                "app_switch_count"    : s["app_switch_count"],
+                "tab_switch_count"    : s["tab_switch_count"],
+                "gaze_violation_count": s.get("gaze_violation_count", 0),
+                "last_alert"          : s.get("last_alert") or "None",
+                "disconnected_at"     : datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
 
         sname = s.get("name", student_id) if s else student_id
@@ -645,8 +690,9 @@ def export_excel():
         ("Total Events Logged",    len(activity_log)),
         ("Total Violations",
          sum(1 for e in activity_log if e["severity"] in ("warning", "danger"))),
-        ("App Switches",  len(app_switch_log)),
-        ("Tab Switches",  len(tab_switch_log)),
+        ("App Switches",      len(app_switch_log)),
+        ("Tab Switches",      len(tab_switch_log)),
+        ("Gaze Violations",   len(gaze_violation_log)),
     ]
 
     for r, (label, value) in enumerate(meta_rows, 1):
@@ -694,31 +740,48 @@ def export_excel():
 
     _auto_width(ws_log)
 
-    # ── 3. Violations only ───────────────────────────────────
+    # ── 3. Violations only (App + Tab + Gaze) ───────────────
     ws_viol = wb.create_sheet("Violations")
     ws_viol.sheet_view.showGridLines = False
 
     viol_headers = ["Timestamp", "Session ID", "Student ID", "Student Name",
-                    "Violation Type", "App / Detail", "Window Title"]
+                    "Violation Type", "App / Detail / Direction", "Window / Snapshot"]
     _apply_header(ws_viol, viol_headers, fill_hex="7F1D1D")
     ws_viol.freeze_panes = "A2"
 
-    all_violations = app_switch_log + tab_switch_log
+    # Merge all violation sources and sort chronologically
+    all_violations = app_switch_log + tab_switch_log + gaze_violation_log
     all_violations.sort(key=lambda x: x.get("timestamp", ""))
 
     for r, ev in enumerate(all_violations, 2):
-        etype = ev.get("event_type", "")
-        is_tab = etype == "TAB_SWITCH"
-        row_fill = PatternFill("solid", fgColor="3D2E00" if is_tab else "3D0A0A")
-        row_font = Font(color="FFD966" if is_tab else "FF8080", size=10)
+        etype  = ev.get("event_type", "")
+        is_tab  = etype == "TAB_SWITCH"
+        is_gaze = etype == "GAZE_VIOLATION"
+        if is_gaze:
+            row_fill = PatternFill("solid", fgColor="2A1A4A")
+            row_font = Font(color="CF9FFF", size=10)
+        elif is_tab:
+            row_fill = PatternFill("solid", fgColor="3D2E00")
+            row_font = Font(color="FFD966", size=10)
+        else:
+            row_fill = PatternFill("solid", fgColor="3D0A0A")
+            row_font = Font(color="FF8080", size=10)
+
+        if is_gaze:
+            detail   = ev.get("direction", "—")
+            window   = ev.get("snapshot_path", "—")
+        else:
+            detail   = ev.get("app_name", ev.get("detail", "—"))
+            window   = ev.get("window_title", "—")
+
         vals = [
-            ev.get("timestamp", ev.get("timestamp", "")),
+            ev.get("timestamp", ""),
             ev.get("session_id", ""),
             ev.get("student_id", ""),
             ev.get("student_name", ""),
             etype,
-            ev.get("app_name", ev.get("detail", "—")),
-            ev.get("window_title", "—"),
+            detail,
+            window,
         ]
         for c, val in enumerate(vals, 1):
             cell = ws_viol.cell(row=r, column=c, value=val)
@@ -729,13 +792,60 @@ def export_excel():
 
     _auto_width(ws_viol)
 
-    # ── 4. Student Summary ───────────────────────────────────
+    # ── 4a. Gaze Violations dedicated sheet ──────────────────
+    ws_gaze = wb.create_sheet("Gaze Violations")
+    ws_gaze.sheet_view.showGridLines = False
+
+    gaze_headers = [
+        "Timestamp", "Student Name", "Student ID",
+        "Session ID", "Direction", "Snapshot Path",
+    ]
+    _apply_header(ws_gaze, gaze_headers, fill_hex="2A1A4A")
+    ws_gaze.freeze_panes = "A2"
+
+    gaze_fill = PatternFill("solid", fgColor="180D2E")
+
+    for r, ev in enumerate(gaze_violation_log, 2):
+        direction = ev.get("direction", "—")
+        dir_color = (
+            "FF6B6B" if "RIGHT" in direction or "LEFT" in direction
+            else "FFD966" if "DOWN" in direction
+            else "CF9FFF" if "CLOSED" in direction
+            else "C0D0E8"
+        )
+        vals = [
+            ev.get("timestamp", ""),
+            ev.get("student_name", ""),
+            ev.get("student_id", ""),
+            ev.get("session_id", ""),
+            direction,
+            ev.get("snapshot_path", "—"),
+        ]
+        for c, val in enumerate(vals, 1):
+            cell = ws_gaze.cell(row=r, column=c, value=val)
+            cell.fill = gaze_fill
+            cell.font = Font(
+                color=dir_color if c == 5 else "C0D0E8",
+                bold=(c == 5),
+                size=10,
+            )
+            cell.alignment = Alignment(
+                vertical="center",
+                horizontal="center" if c in (1, 5) else "left",
+            )
+        ws_gaze.row_dimensions[r].height = 18
+
+    _auto_width(ws_gaze)
+
+    # ── 5. Student Summary ───────────────────────────────────
     ws_sum = wb.create_sheet("Student Summary")
     ws_sum.sheet_view.showGridLines = False
 
-    sum_headers = ["Student ID", "Student Name", "Session ID",
-                   "Total Alerts", "App Switches", "Tab Switches",
-                   "Last Alert", "Disconnected At", "Risk Level"]
+    sum_headers = [
+        "Student ID", "Student Name", "Session ID",
+        "Total Alerts", "App Switches", "Tab Switches", "Gaze Violations",
+        "Last Alert", "Disconnected At", "Risk Level",
+    ]
     _apply_header(ws_sum, sum_headers, fill_hex="0F2040")
     ws_sum.freeze_panes = "A2"
 
@@ -745,14 +855,15 @@ def export_excel():
     for sid, data in students.items():
         if sid not in seen_ids:
             all_students.append({
-                "session_id"      : data["session_id"],
-                "student_id"      : sid,
-                "student_name"    : data.get("name", sid),
-                "alert_count"     : data["alert_count"],
-                "app_switch_count": data["app_switch_count"],
-                "tab_switch_count": data["tab_switch_count"],
-                "last_alert"      : data.get("last_alert") or "None",
-                "disconnected_at" : "Still connected",
+                "session_id"          : data["session_id"],
+                "student_id"          : sid,
+                "student_name"        : data.get("name", sid),
+                "alert_count"         : data["alert_count"],
+                "app_switch_count"    : data["app_switch_count"],
+                "tab_switch_count"    : data["tab_switch_count"],
+                "gaze_violation_count": data.get("gaze_violation_count", 0),
+                "last_alert"          : data.get("last_alert") or "None",
+                "disconnected_at"     : "Still connected",
             })
 
     for r, s in enumerate(all_students, 2):
@@ -768,15 +879,23 @@ def export_excel():
             s.get("alert_count", 0),
             s.get("app_switch_count", 0),
             s.get("tab_switch_count", 0),
+            s.get("gaze_violation_count", 0),
             s.get("last_alert", "None"),
             s.get("disconnected_at", "—"),
             risk,
         ]
+        center_cols = (4, 5, 6, 7, 10)
         for c, val in enumerate(vals, 1):
             cell = ws_sum.cell(row=r, column=c, value=val)
             cell.fill = row_fill
-            cell.font = Font(color="E2E8F0" if c != 9 else risk_color, size=10)
-            cell.alignment = Alignment(vertical="center", horizontal="center" if c in (4,5,6,9) else "left")
+            cell.font = Font(
+                color="E2E8F0" if c != 10 else risk_color,
+                size=10,
+            )
+            cell.alignment = Alignment(
+                vertical="center",
+                horizontal="center" if c in center_cols else "left",
+            )
         ws_sum.row_dimensions[r].height = 20
 
     _auto_width(ws_sum)

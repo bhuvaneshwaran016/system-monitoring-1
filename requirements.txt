@@ -1,28 +1,37 @@
-# ══════════════════════════════════════════════════════════════
-#  ClassGuardian AI — Python Dependencies
-#  Install with:  pip install -r requirements.txt
-# ══════════════════════════════════════════════════════════════
+# ==============================================================
+#  ClassGuardian AI -- Python Dependencies
+#
+#  Install all dependencies:
+#      pip install -r requirements.txt
+#
+#  NOTE: Do NOT commit the following to GitHub (already in .gitignore):
+#      .venv/              - virtual environment
+#      face_landmarker.task - MediaPipe model (auto-downloaded at runtime)
+#      violations/         - snapshot images saved during monitoring
+#      *.pt                - YOLO model weights (download separately)
+# ==============================================================
 
-# ── Web Framework (Backend) ───────────────────────────────────
+# -- Web Framework (Backend) -----------------------------------
 fastapi>=0.100.0
 uvicorn[standard]>=0.23.0
-python-multipart>=0.0.9        # multipart file uploads (webcam frames)
-jinja2>=3.1.0                  # HTML dashboard templating
+python-multipart>=0.0.9
+jinja2>=3.1.0
 
-# ── AI / Computer Vision ─────────────────────────────────────
-ultralytics>=8.0.0             # YOLOv8 object detection
-opencv-python>=4.7.0           # webcam + screen frame processing
-numpy>=1.24.0                  # array operations
+# -- AI / Computer Vision --------------------------------------
+ultralytics>=8.0.0
+opencv-python>=4.7.0
+numpy>=1.24.0
+mediapipe>=0.10.13
 
-# ── Student Agent — WebSocket & Screen Capture ───────────────
-websockets>=12.0               # async WebSocket client (agent → backend)
-aiohttp>=3.9.0                 # async HTTP (webcam frame POST)
-mss>=9.0.0                     # cross-platform screen capture
+# -- Student Agent -- WebSocket & Screen Capture ---------------
+websockets>=12.0
+aiohttp>=3.9.0
+mss>=9.0.0
 
-# ── System Monitoring (Windows) ──────────────────────────────
-psutil>=5.9.0                  # process name lookup
-pywin32>=305; sys_platform == "win32"       # win32gui / win32process (active window)
-pygetwindow>=0.0.9; sys_platform == "win32" # fallback active-window detection
+# -- System Monitoring (Windows only) --------------------------
+psutil>=5.9.0
+pywin32>=305; sys_platform == "win32"
+pygetwindow>=0.0.9; sys_platform == "win32"
 
-# ── Excel Report Export ───────────────────────────────────────
-openpyxl>=3.1.0                # .xlsx workbook generation (/export/excel endpoint)
+# -- Excel Report Export ---------------------------------------
+openpyxl>=3.1.0
